@@ -97,7 +97,7 @@ export function initTraceVision() {
   }
   let trace = null;
 
-  /* ================= THREE SETUP ================= */
+  /* ================= THREE SETUP (Square 1: Flow, Square 2: Data) ================= */
   const stageEl = $("stage"),
     wrap = $("three");
   const scene = new THREE.Scene();
@@ -118,6 +118,25 @@ export function initTraceVision() {
   wrap.appendChild(renderer.domElement);
   const MAXTEX = Math.min(renderer.capabilities.maxTextureSize || 4096, 8192);
   const MAXANI = renderer.capabilities.getMaxAnisotropy();
+
+  const dataStageEl = $("dataStage"),
+    wrap2 = $("threeData");
+  const scene2 = new THREE.Scene();
+  const camera2 = new THREE.OrthographicCamera(
+    -REF / 2,
+    REF / 2,
+    REF / 2,
+    -REF / 2,
+    1,
+    4000,
+  );
+  camera2.position.set(0, 0, 1000);
+  const renderer2 = new THREE.WebGLRenderer({ antialias: true });
+  renderer2.setClearColor(0x070b18, 1);
+  renderer2.setPixelRatio(
+    Math.min(3, Math.max(2, window.devicePixelRatio || 1)),
+  );
+  wrap2.appendChild(renderer2.domElement);
 
   /* world B lives in its own group, mounted on the active flowchart block */
   const worldB = new THREE.Group();
@@ -281,6 +300,8 @@ export function initTraceVision() {
   scene.add(dotsA);
   const dotsB = makeDots(false, -9, "#26356a");
   worldB.add(dotsB);
+  const dots2 = makeDots(true, -10, "#1b2647");
+  scene2.add(dots2);
 
   /* ================= BUILDER 1: FLOWCHART (world A) ================= */
   const FLOW_FONT = 48,
@@ -1041,11 +1062,16 @@ export function initTraceVision() {
     st.id > 0 ? steps[st.id - 1].views : trace.initialViews;
   function fromTag(x, st, lx, y) {
     const nNum = FLOW_NODES.findIndex((n) => n.id === st.node) + 1;
+    const ev = st.evaluate;
+    const label =
+      ev && ev.substituted && ev.result && ev.substituted !== ev.result
+        ? `${ev.substituted}  →  ${ev.result}`
+        : `block ${nNum} · ${st.title}`;
     x.font = F(750, 42);
-    x.fillStyle = "#8fa0c6";
+    x.fillStyle = "#93c5fd";
     x.textAlign = "left";
     x.textBaseline = "middle";
-    x.fillText(`← from block ${nNum} · ${st.title}`, lx, y);
+    x.fillText(label, lx, y);
   }
   /* centred rows of chips that wrap; returns the y below the last row */
   function chipRow(x, items, cx, y, maxW, size) {
@@ -1149,7 +1175,7 @@ export function initTraceVision() {
           310 + Math.ceil(nmax / SET_COLS) * PSY + 60 + 260 + 110,
         );
       }
-      const p = makePanel(w, h, 0, 0, 20, worldB);
+      const p = makePanel(w, h, 0, 0, 20, scene2);
       structP[s.id] = {
         id: s.id,
         kind: s.kind,
@@ -2146,14 +2172,130 @@ export function initTraceVision() {
     });
   }
 
-  /* ================= CAMERA (phased: pan→zoom in, zoom→pan out) ================= */
+  /* ================= VARIABLES / REGISTERS PANEL (Square 2 top) ================= */
+  const varsState = {
+    step: null,
+    prog: 1,
+    anim: false,
+    t0: 0,
+    target: null,
+    opLabel: "",
+    chipPos: {},
+    onDone: null,
+  };
+  let varsP = null;
+  function buildStripChips(step, useAfter) {
+    if (!step) return [];
+    const sc = useAfter ? step.varsAfter : step.varsBefore;
+    if (!sc) return step.strip || [];
+    const byK = new Map((step.strip || []).map((c) => [c.k, c.t]));
+    return (step.strip || []).map((c) => {
+      if (!(c.k in sc)) return c;
+      const v = sc[c.k];
+      const txt = Array.isArray(v)
+        ? `${c.k} = [${v.slice(0, 8).join(", ")}${v.length > 8 ? ", …" : ""}]`
+        : `${c.k} = ${typeof v === "string" ? qs(v) : v}`;
+      return { k: c.k, t: txt || byK.get(c.k) };
+    });
+  }
+  function detectScalarDelta(st) {
+    if (!st || !st.varsBefore || !st.varsAfter) return null;
+    for (const c of st.strip || []) {
+      const k = c.k;
+      const vb = st.varsBefore[k],
+        va = st.varsAfter[k];
+      if (vb === undefined || va === undefined) continue;
+      if (typeof vb === "number" && typeof va === "number" && vb !== va) {
+        const diff = va - vb;
+        return { k, op: diff > 0 ? `+ ${diff}` : `${diff}` };
+      }
+      if (JSON.stringify(vb) !== JSON.stringify(va) && !Array.isArray(va)) {
+        return { k, op: `→ ${va}` };
+      }
+    }
+    return null;
+  }
+  function drawVars() {
+    if (!varsP || !varsState.step) return;
+    const st = varsState.step;
+    const showAfter = !varsState.anim || varsState.prog >= 0.55;
+    const chips = buildStripChips(st, showAfter);
+    varsState.chipPos = {};
+    varsP.redraw((x) => {
+      const W = varsP.w,
+        H = varsP.h;
+      panelBG(x, W, H, "#0a1023", "#312e81");
+      x.textBaseline = "middle";
+      x.textAlign = "left";
+      x.font = F(900, 52);
+      x.fillStyle = "#c7d2fe";
+      x.fillText("VARIABLES", -W / 2 + 64, -H / 2 + 66);
+      const CS = 46,
+        maxW = W - 128;
+      const rowsC = [[]];
+      let rw = 0;
+      chips.forEach((c) => {
+        const w = chipW(c.t, CS);
+        if (rw + w > maxW && rowsC[rowsC.length - 1].length) {
+          rowsC.push([]);
+          rw = 0;
+        }
+        rowsC[rowsC.length - 1].push({ ...c, w });
+        rw += w + 20;
+      });
+      let yy = -H / 2 + 166;
+      rowsC.forEach((r) => {
+        let cx = -W / 2 + 64;
+        r.forEach((c) => {
+          const isTgt = varsState.target === c.k;
+          const hot = isTgt || (st.highlightCells && st.highlightCells.includes(c.k));
+          const xPos = cx + c.w / 2;
+          varsState.chipPos[c.k] = { x: xPos, y: yy, w: c.w };
+          const sc = isTgt && varsState.anim ? 1 + Math.sin(clamp(varsState.prog, 0, 1) * Math.PI) * 0.16 : 1;
+          x.save();
+          x.translate(xPos, yy);
+          x.scale(sc, sc);
+          chip(
+            x,
+            c.t,
+            0,
+            0,
+            CS,
+            hot ? "#111" : "#dbe4ff",
+            isTgt ? "#fde047" : hot ? "#facc15" : "#161f3d",
+            isTgt ? "#fff" : hot ? "#fff" : "#3d4c74",
+            hot ? 5 : 3,
+          );
+          if (isTgt && varsState.opLabel && varsState.anim) {
+            const p = varsState.prog;
+            const popA = p < 0.85 ? Math.min(1, p * 4) : (1 - p) / 0.15;
+            x.globalAlpha = clamp(popA, 0, 1);
+            chip(x, varsState.opLabel, 0, -72 - Math.sin(p * Math.PI) * 18, 40, "#052e16", "#4ade80", "#bbf7d0", 4);
+          }
+          x.restore();
+          cx += c.w + 20;
+        });
+        yy += 94;
+      });
+    });
+  }
+
+  /* ================= CAMERA & TWEENING (Square 1 & Square 2) ================= */
   const cam = { x: 0, y: 0, vw: REF };
-  let tween = null;
+  const cam2 = { x: 0, y: 0, vw: REF };
+  let tween = null,
+    tween2 = null;
   function applyCam() {
     camera.position.x = cam.x;
     camera.position.y = cam.y;
     camera.zoom = REF / cam.vw;
     camera.updateProjectionMatrix();
+  }
+  function applyCam2() {
+    camera2.position.x = cam2.x;
+    camera2.position.y = cam2.y;
+    camera2.zoom = REF / cam2.vw;
+    camera2.updateProjectionMatrix();
   }
   function cutTo(f) {
     tween = null;
@@ -2161,11 +2303,17 @@ export function initTraceVision() {
     cam.y = f.y;
     cam.vw = f.vw;
   }
-  function flyTo(f, dur, done) {
+  function cutTo2(f) {
+    tween2 = null;
+    cam2.x = f.x;
+    cam2.y = f.y;
+    cam2.vw = f.vw;
+  }
+  function mkTween(c, f, dur, done) {
     dur = Math.max(1, (dur * 0.5) / speed);
-    const fx = cam.x,
-      fy = cam.y,
-      fw = cam.vw;
+    const fx = c.x,
+      fy = c.y,
+      fw = c.vw;
     const d = Math.hypot(f.x - fx, f.y - fy),
       big = Math.max(fw, f.vw);
     const zr = Math.log(f.vw / fw);
@@ -2175,7 +2323,7 @@ export function initTraceVision() {
     if (!zooming) mode = "direct";
     else if (!needPan) mode = "zoom";
     else mode = zr < 0 ? "panZoom" : "zoomPan";
-    tween = {
+    return {
       fx,
       fy,
       fw,
@@ -2188,45 +2336,54 @@ export function initTraceVision() {
       done,
     };
   }
-  function tickCam(now) {
-    if (!tween) return;
-    const T = tween,
-      p = clamp((now - T.t0) / T.dur, 0, 1);
+  function flyTo(f, dur, done) {
+    tween = mkTween(cam, f, dur, done);
+  }
+  function flyTo2(f, dur, done) {
+    tween2 = mkTween(cam2, f, dur, done);
+  }
+  function stepCam(c, T, now) {
+    if (!T) return null;
+    const p = clamp((now - T.t0) / T.dur, 0, 1);
     const logVw = (e) => Math.exp(lerp(Math.log(T.fw), Math.log(T.tw), e));
     if (T.mode === "direct") {
       const e = easeIO(p);
-      cam.vw = lerp(T.fw, T.tw, e);
-      cam.x = lerp(T.fx, T.tx, e);
-      cam.y = lerp(T.fy, T.ty, e);
+      c.vw = lerp(T.fw, T.tw, e);
+      c.x = lerp(T.fx, T.tx, e);
+      c.y = lerp(T.fy, T.ty, e);
     } else if (T.mode === "zoom") {
       const e = easeIO(p);
-      cam.vw = logVw(e);
-      cam.x = lerp(T.fx, T.tx, e);
-      cam.y = lerp(T.fy, T.ty, e);
+      c.vw = logVw(e);
+      c.x = lerp(T.fx, T.tx, e);
+      c.y = lerp(T.fy, T.ty, e);
     } else if (T.mode === "panZoom") {
-      /* single continuous transition: pan leads so x/y is close before deep zoom */
       const ep = easeIO(clamp(p / 0.65, 0, 1));
       const ez = easeIO(clamp((p - 0.1) / 0.9, 0, 1));
-      cam.x = lerp(T.fx, T.tx, ep);
-      cam.y = lerp(T.fy, T.ty, ep);
-      cam.vw = logVw(ez);
+      c.x = lerp(T.fx, T.tx, ep);
+      c.y = lerp(T.fy, T.ty, ep);
+      c.vw = logVw(ez);
     } else {
-      /* single continuous transition: zoom out leads while pan overlaps smoothly */
       const ez = easeIO(clamp(p / 0.72, 0, 1));
       const ep = easeIO(clamp((p - 0.18) / 0.82, 0, 1));
-      cam.vw = logVw(ez);
-      cam.x = lerp(T.fx, T.tx, ep);
-      cam.y = lerp(T.fy, T.ty, ep);
+      c.vw = logVw(ez);
+      c.x = lerp(T.fx, T.tx, ep);
+      c.y = lerp(T.fy, T.ty, ep);
     }
     if (p >= 1) {
-      cam.x = T.tx;
-      cam.y = T.ty;
-      cam.vw = T.tw;
-      tween = null;
-      T.done && T.done();
+      c.x = T.tx;
+      c.y = T.ty;
+      c.vw = T.tw;
+      const cb = T.done;
+      T = null;
+      cb && cb();
     }
+    return T;
   }
-  /* cross-fade of the two worlds + per-panel fade, all driven by zoom level */
+  function tickCam(now) {
+    tween = stepCam(cam, tween, now);
+    tween2 = stepCam(cam2, tween2, now);
+  }
+  /* cross-fade of Square 1 (Flow world vs Eval block) */
   function updateWorldAlpha() {
     const ratio = cam.vw / (REF * evalState.k),
       lr = Math.log(ratio);
@@ -2238,12 +2395,6 @@ export function initTraceVision() {
     const aA = smooth(
       clamp((lr - Math.log(1.8)) / (Math.log(6) - Math.log(1.8)), 0, 1),
     );
-    const aD =
-      aB *
-      (1 -
-        smooth(
-          clamp((lr - Math.log(1.3)) / (Math.log(2.2) - Math.log(1.3)), 0, 1),
-        ));
     const setA = (m, a) => {
       if (!m) return;
       m.material.opacity = a;
@@ -2253,11 +2404,9 @@ export function initTraceVision() {
     setA(flowP && flowP.mesh, aA);
     setA(introP && introP.mesh, aA);
     setA(ansP && ansP.mesh, aA);
-    setA(tabP && tabP.mesh, aA);
     worldB.visible = aB > 0.002;
     setA(dotsB, aB);
     setA(evalP && evalP.mesh, aB);
-    structOrder.forEach((id) => setA(structP[id].p.mesh, aD));
   }
 
   /* ================= NARRATION (TTS + karaoke) ================= */
@@ -2408,6 +2557,8 @@ export function initTraceVision() {
     timers = [];
     clearInterval(kTimer);
     travel = null;
+    varsState.onDone = null;
+    varsState.anim = false;
     dataState.onDone = null;
     tabState.onDone = null;
     if ("speechSynthesis" in window) speechSynthesis.cancel();
@@ -2548,6 +2699,12 @@ export function initTraceVision() {
     evalState.step = st;
     evalState.reveal = 0;
     drawEval(performance.now());
+    varsState.step = st;
+    varsState.prog = 0;
+    varsState.anim = false;
+    varsState.target = null;
+    varsState.opLabel = "";
+    drawVars();
   }
   function arriveStep(st) {
     if (st.prev) flowState.lit.add(st.prev + ">" + st.node);
@@ -2564,33 +2721,37 @@ export function initTraceVision() {
           .trim()
           .toUpperCase()
       : d.toUpperCase();
-  /* data beat: world-B panels are reached by PANNING inside world B; table/answer by climbing out to world A */
-  function goData(st, done) {
+  function setDataPill(t) {
+    const el = $("dataPill");
+    if (el) el.textContent = t;
+  }
+  function dataOverviewFrame() {
+    const panels = [varsP, ...structOrder.map((id) => structP[id].p), trace && trace.table ? tabP : null].filter(Boolean);
+    if (!panels.length) return { x: 0, y: 0, vw: REF };
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity;
+    panels.forEach((p) => {
+      minX = Math.min(minX, p.x - p.w / 2);
+      maxX = Math.max(maxX, p.x + p.w / 2);
+      minY = Math.min(minY, p.y - p.h / 2);
+      maxY = Math.max(maxY, p.y + p.h / 2);
+    });
+    const vw = Math.max((maxX - minX) * 1.04, (maxY - minY) * 1.04, REF);
+    return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, vw };
+  }
+  function syncDataAction(st, done) {
     const d = st.destination;
     const isS = !!structP[d];
-    let f;
-    if (isS) f = toGlobal(structFrame(st, d));
-    else if (d === "table" && trace.table)
-      f = { x: tabP.x, y: tabP.y, vw: REF };
-    else f = { x: ansP.x, y: ansP.y, vw: REF };
-    const shownRow = steps
-      .slice(0, st.id + 1)
-      .filter((s) => s.iterationEnd).length;
-    setDest(
-      isS
-        ? destLabel(d)
-        : d === "table" && trace.table
-          ? `TABLE · ROW ${shownRow}`
-          : "ANSWER",
-    );
-    flyTo(f, isS ? 1100 : 2000, () => {
-      const now = performance.now();
-      if (isS) {
-        dataState.dest = d;
-        dataState.anim = true;
-        dataState.t0 = now;
-        dataState.onDone = done || null;
-      } else if (d === "table" && trace.table) {
+    const structChanged = isS && ((st.marks && st.marks.length > 0) || JSON.stringify(viewsBefore(st)[d]) !== JSON.stringify(st.views[d]));
+    const scalar = detectScalarDelta(st);
+    const shownRow = steps.slice(0, st.id + 1).filter((s) => s.iterationEnd).length;
+
+    if (d === "table" && trace.table) {
+      setDataPill(`TABLE · ROW ${shownRow}`);
+      flyTo2({ x: tabP.x, y: tabP.y, vw: Math.max(tabP.w, tabP.h) * 1.04 }, 900, () => {
+        const now = performance.now();
         tabState.shown = shownRow;
         tabState.hl = shownRow - 1;
         tabState.t0 = now;
@@ -2599,33 +2760,58 @@ export function initTraceVision() {
         tabState.onDone = done || null;
         drawTable(now);
         tabState.scrollTarget = tableScrollFor(shownRow - 1);
-      } else {
-        done && done();
-      }
-    });
+      });
+      return;
+    }
+
+    if (structChanged) {
+      const P = structP[d];
+      setDataPill(destLabel(d));
+      flyTo2({ x: P.p.x, y: P.p.y, vw: Math.max(P.p.w * 1.04, P.p.h * 1.04, REF) }, 850, () => {
+        dataState.dest = d;
+        dataState.anim = true;
+        dataState.t0 = performance.now();
+        dataState.onDone = done || null;
+      });
+      return;
+    }
+
+    if (scalar && varsState.chipPos[scalar.k]) {
+      const pos = varsState.chipPos[scalar.k];
+      setDataPill(`${scalar.k} ${scalar.op}`);
+      flyTo2({ x: varsP.x + pos.x, y: varsP.y - pos.y, vw: 760 }, 750, () => {
+        varsState.target = scalar.k;
+        varsState.opLabel = scalar.op;
+        varsState.prog = 0;
+        varsState.anim = true;
+        varsState.t0 = performance.now();
+        varsState.onDone = done || null;
+        drawVars();
+      });
+      return;
+    }
+
+    setDataPill("DATA");
+    done && done();
   }
 
   function microBeats(idx) {
     const st = steps[idx];
-    const inB = !!structP[st.destination];
     const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
     const ev = st.evaluate;
     const hasValues = !!norm(ev.substituted) && norm(ev.substituted) !== norm(ev.symbolic);
     const hasResult = !!norm(ev.result) && norm(ev.result) !== norm(ev.substituted) && norm(ev.result) !== norm(ev.symbolic);
-    const dataChanged =
-      !inB ||
-      (st.marks && st.marks.length > 0) ||
-      !!st.say.data ||
-      JSON.stringify(viewsBefore(st)[st.destination]) !== JSON.stringify(st.views[st.destination]);
     const beats = [
       {
         enter: (done) => {
           setDest("ALGORITHM");
+          setDataPill("DATA OVERVIEW");
+          flyTo2(dataOverviewFrame(), 900);
           const f = flowReturnFrame();
           const wasFar =
             Math.hypot(cam.x - f.x, cam.y - f.y) > 40 ||
             Math.abs(cam.vw - f.vw) > 40;
-          if (wasFar) flyTo(f, 2000, done);
+          if (wasFar) flyTo(f, 1600, done);
           else done();
         },
       },
@@ -2635,37 +2821,36 @@ export function initTraceVision() {
           setDest(`INSIDE · ${st.title}`);
           placeWorldB(st.node);
           drawEval(performance.now());
-          flyTo(toGlobal(insideFrame()), 2600, () => {
+          flyTo(toGlobal(insideFrame()), 1800, () => {
             revealLine(0);
             done();
           });
         },
         say: !hasValues && st.say.values ? st.say.values : "",
-        dwell: 380,
+        dwell: 320,
       },
     ];
     let li = 1;
     if (hasValues) {
       const idxL = li++;
-      beats.push({ enter: () => revealLine(idxL), say: st.say.values, min: 600 });
+      beats.push({
+        enter: (done) => {
+          revealLine(idxL);
+          syncDataAction(st, done);
+        },
+        say: st.say.values,
+        dwell: 550,
+      });
+    } else {
+      beats.push({
+        enter: (done) => syncDataAction(st, done),
+        say: "",
+        dwell: 550,
+      });
     }
     if (hasResult) {
       const idxL = li++;
-      beats.push({ enter: () => revealLine(idxL), say: st.say.verdict, min: 600 });
-    }
-    if (dataChanged) {
-      beats.push({
-        enter: (done) => goData(st, done),
-        say: st.say.data,
-        dwell: 750,
-      });
-      if (inB)
-        beats.push({
-          enter: (done) => {
-            setDest(`INSIDE · ${st.title}`);
-            flyTo(toGlobal(insideFrame()), 900, done);
-          },
-        });
+      beats.push({ enter: () => revealLine(idxL), say: st.say.verdict, min: 550 });
     }
     return beats;
   }
@@ -2741,7 +2926,7 @@ export function initTraceVision() {
           tabState.anim = false;
           drawTable(performance.now());
           tabState.scroll = tabState.scrollTarget = 0;
-          flyTo({ x: tabP.x, y: tabP.y, vw: REF }, 1300, () => {
+          flyTo2({ x: tabP.x, y: tabP.y, vw: Math.max(tabP.w, tabP.h) * 1.04 }, 1000, () => {
             tabState.tour = {
               t0: performance.now(),
               dur:
@@ -2750,12 +2935,15 @@ export function initTraceVision() {
               onDone: done,
             };
           });
+          setDataPill("FINALE · TABLE");
         },
         say: "And here is every row, recorded in the table.",
       });
     beats.push({
       enter: (done) => {
         setDest("ANSWER");
+        setDataPill("FINAL DATA");
+        flyTo2(dataOverviewFrame(), 1000);
         flyTo({ x: ansP.x, y: ansP.y, vw: REF }, 1400, done);
       },
       say: `So the answer is ${trace.answer.value === "“”" ? "the empty string" : trace.answer.value}.`,
@@ -2800,6 +2988,7 @@ export function initTraceVision() {
     updateTimeline();
     setDest("ALGORITHM");
     cutTo(flowReturnFrame());
+    cutTo2(dataOverviewFrame());
     renderCaption(steps[idx].say.travel + "  (press ▶)");
   }
   function showIntroIdle() {
@@ -2814,6 +3003,8 @@ export function initTraceVision() {
     introState.hl = null;
     drawIntro();
     cutTo({ x: introP.x, y: introP.y, vw: REF });
+    cutTo2(dataOverviewFrame());
+    setDataPill("DATA OVERVIEW");
     setDest("INTRO");
     updateTimeline();
     renderCaption("Press ▶ to start the walkthrough.");
@@ -2889,25 +3080,27 @@ export function initTraceVision() {
 
   /* ================= BOARD LAYOUT / LOAD ================= */
   function layoutBoard() {
-    /* world A: problem card above · flowchart centre · answer below · table on the right */
+    /* Square 1 (world A): problem card above · flowchart centre · answer below */
     flowP.setPos(0, 0);
     introP.setPos(0, FL.H / 2 + GAP + REF / 2);
     ansP.setPos(0, -(FL.H / 2 + GAP + REF / 2));
-    tabP.setPos(FL.W / 2 + GAP + REF / 2, 0);
-    /* world B (local units): … ◄ INSIDE ► … structures alternate right / left, one pan apart */
     evalP.setPos(0, 0);
-    let R = REF / 2,
-      Lf = -REF / 2;
-    structOrder.forEach((id, i) => {
+    /* Square 2 (Data world): VARIABLES top · STRUCTURES middle · TABLE bottom, all tiled cleanly */
+    const gapD = 120;
+    let yCur = 0;
+    varsP.setPos(0, yCur - varsP.h / 2);
+    yCur -= varsP.h + gapD;
+    structOrder.forEach((id) => {
       const P = structP[id];
-      if (i % 2 === 0) {
-        P.p.setPos(R + GAPB + P.p.w / 2, 0);
-        R = R + GAPB + P.p.w;
-      } else {
-        P.p.setPos(Lf - GAPB - P.p.w / 2, 0);
-        Lf = Lf - GAPB - P.p.w;
-      }
+      P.p.setPos(0, yCur - P.p.h / 2);
+      yCur -= P.p.h + gapD;
     });
+    if (trace && trace.table) {
+      tabP.setPos(0, yCur - tabP.h / 2);
+      tabP.mesh.visible = true;
+    } else if (tabP) {
+      tabP.mesh.visible = false;
+    }
   }
   function ensureFlow(tr) {
     const sig = JSON.stringify([tr.flow.nodes, tr.flow.edges]);
@@ -2944,17 +3137,30 @@ export function initTraceVision() {
   function resize() {
     const w = stageEl.clientWidth,
       h = stageEl.clientHeight;
-    if (!w || !h) return;
-    renderer.setSize(w, h, false);
-    const asp = w / h;
-    camera.left = (-REF * asp) / 2;
-    camera.right = (REF * asp) / 2;
-    camera.top = REF / 2;
-    camera.bottom = -REF / 2;
-    camera.updateProjectionMatrix();
+    if (w && h) {
+      renderer.setSize(w, h, false);
+      const asp = w / h;
+      camera.left = (-REF * asp) / 2;
+      camera.right = (REF * asp) / 2;
+      camera.top = REF / 2;
+      camera.bottom = -REF / 2;
+      camera.updateProjectionMatrix();
+    }
+    const w2 = dataStageEl.clientWidth,
+      h2 = dataStageEl.clientHeight;
+    if (w2 && h2) {
+      renderer2.setSize(w2, h2, false);
+      const asp2 = w2 / h2;
+      camera2.left = (-REF * asp2) / 2;
+      camera2.right = (REF * asp2) / 2;
+      camera2.top = REF / 2;
+      camera2.bottom = -REF / 2;
+      camera2.updateProjectionMatrix();
+    }
   }
   const ro = new ResizeObserver(resize);
   ro.observe(stageEl);
+  ro.observe(dataStageEl);
   let raf = 0;
   function animate() {
     if (destroyed) return;
@@ -2963,8 +3169,24 @@ export function initTraceVision() {
     tickCam(now);
     tickTravel(now);
     applyCam();
+    applyCam2();
     updateWorldAlpha();
     if (now < evalState.animUntil) drawEval(now);
+    if (varsState.anim) {
+      const p = clamp((now - varsState.t0) / (450 / speed), 0, 1);
+      varsState.prog = p;
+      if (p >= 1) {
+        varsState.anim = false;
+        varsState.target = null;
+        varsState.opLabel = "";
+      }
+      drawVars();
+      if (p >= 1) {
+        const cb = varsState.onDone;
+        varsState.onDone = null;
+        cb && cb();
+      }
+    }
     if (dataState.anim) {
       const p = clamp((now - dataState.t0) / (450 / speed), 0, 1);
       dataState.prog = p;
@@ -3009,11 +3231,13 @@ export function initTraceVision() {
       drawTable(now);
     }
     renderer.render(scene, camera);
+    renderer2.render(scene2, camera2);
   }
   /* static panels are built once; flow + data panels are (re)built per problem / input */
   introP = makePanel(REF, REF, 0, 0, 0);
   ansP = makePanel(REF, REF, 0, 0, 0);
-  tabP = makePanel(REF, REF, 0, 0, 0);
+  tabP = makePanel(REF, REF, 0, 0, 10, scene2);
+  varsP = makePanel(REF, 360, 0, 0, 10, scene2);
   evalP = makePanel(REF, REF, 0, 0, 21, worldB);
   resize();
   animate();
@@ -3031,9 +3255,13 @@ export function initTraceVision() {
       try {
         renderer.dispose();
         renderer.forceContextLoss();
+        renderer2.dispose();
+        renderer2.forceContextLoss();
       } catch (e) {}
       if (renderer.domElement.parentNode)
         renderer.domElement.parentNode.removeChild(renderer.domElement);
+      if (renderer2.domElement.parentNode)
+        renderer2.domElement.parentNode.removeChild(renderer2.domElement);
     },
   };
 }

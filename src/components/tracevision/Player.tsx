@@ -20,6 +20,7 @@ export default function Player({ spec }: { spec: ProblemSpec }) {
   const [sel, setSel] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
+  const [dock, setDock] = useState<"right" | "left" | "up" | "down">("right");
   const pr = spec.problem;
 
   const placeholders = useMemo(() => {
@@ -107,6 +108,13 @@ export default function Player({ spec }: { spec: ProblemSpec }) {
           {pr.title}
           <span className="df">{pr.difficulty.toUpperCase()}</span>
         </div>
+        <div className="dockbar" title="Position of Data square relative to Flow square">
+          {(["left", "right", "up", "down"] as const).map((d) => (
+            <button key={d} className={`hbtn${dock === d ? " on" : ""}`} onClick={() => setDock(d)}>
+              {d === "left" ? "◧" : d === "right" ? "◨" : d === "up" ? "⬒" : "⬓"} {d[0].toUpperCase() + d.slice(1)}
+            </button>
+          ))}
+        </div>
         <button className="hbtn" id="jsonBtn">
           &lt;/&gt; trace.json
         </button>
@@ -115,12 +123,20 @@ export default function Player({ spec }: { spec: ProblemSpec }) {
         </button>
       </div>
 
-      <div id="stageWrap">
-        <div id="stage">
-          <div id="three"></div>
-          <div id="destPill">INTRO</div>
-          <div id="stepPill">INTRO</div>
-          <div id="fade"></div>
+      <div id="stages" className={`dock-${dock}`}>
+        <div id="stageWrap">
+          <div id="stage">
+            <div id="three"></div>
+            <div id="destPill">INTRO</div>
+            <div id="stepPill">INTRO</div>
+            <div id="fade"></div>
+          </div>
+        </div>
+        <div id="dataWrap">
+          <div id="dataStage">
+            <div id="threeData"></div>
+            <div id="dataPill">DATA</div>
+          </div>
         </div>
       </div>
 
